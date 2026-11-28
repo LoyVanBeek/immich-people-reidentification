@@ -130,6 +130,10 @@ class ImmichClient:
         self._head_detector: HeadDetector | None = None
         if head_detector_cfg is not None:
             self._head_detector = HeadDetector(head_detector_cfg)
+        # asset_id -> (original_width, original_height) and (asset_id, source)
+        # -> (source_width, source_height); cached per client.
+        self._orig_dims_cache: dict[str, tuple[int, int]] = {}
+        self._src_dims_cache: dict[tuple[str, str], tuple[int, int]] = {}
 
     def fetch_new_assets(self, created_after: str | None = None) -> list[Asset]:
         """Fetch photo assets created strictly after the given checkpoint.
@@ -161,7 +165,8 @@ class ImmichClient:
 
         The default source is Immich's preview thumbnail (~1440px), which
         the pipeline detects on and crops from; "original" is the fallback
-        knob. No thumbnail-to-original coordinate mapping happens in v1.
+        knob. Boxes in this space must be scaled via to_original_space() before
+        they are compared with Immich face boxes or sent to POST /faces.
         """
         path = f"/api/assets/{asset_id}/thumbnail?size=preview"
         if source == "original":
@@ -186,6 +191,59 @@ class ImmichClient:
             raise ImmichError(response.status_code, _error_message(response))
         name = response.json().get("originalFileName")
         return name if isinstance(name, str) and name else None
+
+    def fetch_asset_dims(self, asset_id: str) -> tuple[int, int]:
+        """Original image dimensions (exifInfo.imageWidth/Height).
+
+        Immich face boxes — both what GET /faces returns and what POST /faces
+        expects — are in ORIGINAL-image pixel space, which can be much larger
+        than the preview thumbnail our detections ran on.
+        """
+        if asset_id in self._orig_dims_cache:
+            return self._orig_dims_cache[asset_id]
+        response = httpx.get(
+            f"{self._base_url}/api/assets/{asset_id}",
+            headers=self._headers,
+            timeout=self._timeout,
+        )
+        if response.status_code >= 400:
+            raise ImmichError(response.status_code, _error_message(response))
+        exif = response.json().get("exifInfo") or {}
+        width, height = exif.get("imageWidth"), exif.get("imageHeight")
+        if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
+            raise ImmichError(response.status_code, "asset has no image dimensions")
+        dims = (max(1, int(width)), max(1, int(height)))
+        self._orig_dims_cache[asset_id] = dims
+        return dims
+
+    def _source_dims(self, asset_id: str, source: str) -> tuple[int, int]:
+        """Dimensions of the pixel source (preview/original) we detect on."""
+        key = (asset_id, source)
+        if key in self._src_dims_cache:
+            return self._src_dims_cache[key]
+        image = self._decode_pixels(self.fetch_pixels(asset_id, source=source))
+        height, width = image.shape[:2]
+        dims = (max(1, int(width)), max(1, int(height)))
+        self._src_dims_cache[key] = dims
+        return dims
+
+    def to_original_space(
+        self, asset_id: str, box: tuple[float, float, float, float], source: str
+    ) -> tuple[float, float, float, float]:
+        """Scale a box from pixel-source space to original-image space, clamped
+        to the original bounds. Both axes share the scale only when the source
+        keeps the aspect ratio (Immich thumbnails do)."""
+        orig_w, orig_h = self.fetch_asset_dims(asset_id)
+        src_w, src_h = self._source_dims(asset_id, source)
+        sx, sy = orig_w / src_w, orig_h / src_h
+        left, top, right, bottom = box
+        left, right = left * sx, right * sx
+        top, bottom = top * sy, bottom * sy
+        left = max(0.0, min(float(orig_w), left))
+        right = max(0.0, min(float(orig_w), right))
+        top = max(0.0, min(float(orig_h), top))
+        bottom = max(0.0, min(float(orig_h), bottom))
+        return (left, top, right, bottom)
 
     def fetch_faces(self, asset_id: str) -> list[Face]:
         """Fetch every face detection on one asset, assigned or not.
@@ -294,21 +352,33 @@ class ImmichClient:
         self,
         asset_id: str,
         person_id: str,
-        left: float,
-        top: float,
-        right: float,
-        bottom: float,
+        box: tuple[float, float, float, float],
     ) -> CreatedFace:
-        """Create a face entry via POST /faces with a head box bound to a person."""
+        """Create a face entry via POST /faces.
+
+        `box` is in ORIGINAL-image pixel space (the same space GET /faces
+        reports). Immich's AssetFaceCreateDto requires integer x/y/width/
+        height plus imageWidth/imageHeight, and validates the box against
+        those dimensions — floats or the old boundingBoxX1..Y2 field names
+        get a 400 "Validation failed".
+        """
+        orig_w, orig_h = self.fetch_asset_dims(asset_id)
+        left, top, right, bottom = box
+        x = max(0, min(orig_w, int(left)))
+        y = max(0, min(orig_h, int(top)))
+        width = max(1, min(orig_w - x, round(right - left)))
+        height = max(1, min(orig_h - y, round(bottom - top)))
         response = httpx.post(
             f"{self._base_url}/api/faces",
             json={
                 "assetId": asset_id,
                 "personId": person_id,
-                "boundingBoxX1": left,
-                "boundingBoxY1": top,
-                "boundingBoxX2": right,
-                "boundingBoxY2": bottom,
+                "x": x,
+                "y": y,
+                "width": width,
+                "height": height,
+                "imageWidth": orig_w,
+                "imageHeight": orig_h,
             },
             headers=self._headers,
             timeout=self._timeout,
@@ -371,13 +441,19 @@ class ImmichClient:
     ) -> tuple[float, float, float, float] | None:
         """Resolve a head box for the given person box on the asset.
 
+        `person_box` is in pixel-source space (where detection ran); the
+        returned box is in ORIGINAL-image space, which is what POST /faces
+        validates against. Immich's own face detections are already in
+        original space, so the person box is scaled up for the comparison.
+
         Prefers Immich's own unassigned face detections that are contained
         in the person box (intersection / face-area >= min_containment).
         Falls back to SCRFD-500M on the person crop if no suitable Immich
-        face exists. Returns the best match's box in full-image coordinates,
-        or None if no head is found from either source.
+        face exists. Returns the best match's box in original-image
+        coordinates, or None if no head is found from either source.
         """
-        # 1. Try Immich's unassigned face detections first
+        # 1. Try Immich's unassigned face detections first (original space)
+        person_box_orig = self.to_original_space(asset_id, person_box, pixel_source)
         faces = self.fetch_faces(asset_id)
         best_face: Face | None = None
         best_ratio = -1.0
@@ -385,13 +461,13 @@ class ImmichClient:
             # Only consider unassigned (person_id is None) face detections
             if face.person_id is not None:
                 continue
-            ratio = self._face_person_overlap(person_box, face)
+            ratio = self._face_person_overlap(person_box_orig, face)
             if ratio >= min_containment and ratio > best_ratio:
                 best_face, best_ratio = face, ratio
         if best_face is not None:
             return (best_face.left, best_face.top, best_face.right, best_face.bottom)
 
-        # 2. Fallback to SCRFD on the person crop
+        # 2. Fallback to SCRFD on the person crop (pixel-source space, scaled up)
         if self._head_detector is None:
             return None
 
@@ -415,15 +491,19 @@ class ImmichClient:
                 face_det, crop.shape[:2]
             )
 
-            # Map back to full-image coordinates
+            # Map back to full pixel-source image coordinates, then scale to
+            # original-image space for the write.
             full_shape = image.shape[:2]
-            head_box_full = map_crop_box_to_full_image(
+            head_box_src = map_crop_box_to_full_image(
                 head_box_crop, person_box, crop.shape[:2], full_shape
             )
+            head_box_orig = self.to_original_space(asset_id, head_box_src, pixel_source)
             _log.debug(
-                "asset %s: SCRFD fallback head box = %s", asset_id, head_box_full
+                "asset %s: SCRFD fallback head box (original space) = %s",
+                asset_id,
+                head_box_orig,
             )
-            return head_box_full
+            return head_box_orig
 
         except HeadDetectorError as exc:
             # Expected SCRFD errors (model load, decode, etc.)
@@ -482,8 +562,12 @@ class ImmichClient:
         person_box: tuple[float, float, float, float],
         target_person_id: str,
         conflict_containment: float = 0.5,
+        pixel_source: str = "preview",
     ) -> tuple[bool, bool]:
         """Check an asset's existing faces for conflicts and already-labeled status.
+
+        `person_box` is in pixel-source space; Immich face boxes are in
+        original-image space, so the person box is scaled up first.
 
         Returns (has_conflict, already_labeled):
         - has_conflict: True if there's a face assigned to a DIFFERENT person
@@ -491,6 +575,7 @@ class ImmichClient:
         - already_labeled: True if there's a face assigned to the target person
           (regardless of box overlap)
         """
+        person_box_orig = self.to_original_space(asset_id, person_box, pixel_source)
         faces = self.fetch_faces(asset_id)
         has_conflict = False
         already_labeled = False
@@ -500,7 +585,7 @@ class ImmichClient:
             if face.person_id == target_person_id:
                 already_labeled = True
             else:
-                ratio = self._face_person_overlap(person_box, face)
+                ratio = self._face_person_overlap(person_box_orig, face)
                 if ratio >= conflict_containment:
                     has_conflict = True
         return has_conflict, already_labeled

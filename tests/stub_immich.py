@@ -231,10 +231,34 @@ class StubImmich:
                 )
 
             def _create_face(self, body: dict[str, Any]) -> None:
+                # Immich's AssetFaceCreateDto: integer x/y/width/height plus
+                # imageWidth/imageHeight; the box must lie within the image.
                 asset_id = body.get("assetId")
                 person_id = body.get("personId")
                 if not asset_id or not person_id:
                     self._json(400, {"message": "assetId and personId required"})
+                    return
+                missing = [
+                    k
+                    for k in ("x", "y", "width", "height", "imageWidth", "imageHeight")
+                    if not isinstance(body.get(k), int)
+                ]
+                if missing:
+                    self._json(
+                        400,
+                        {
+                            "message": f"Validation failed: missing/invalid {', '.join(missing)}"
+                        },
+                    )
+                    return
+                x, y = body["x"], body["y"]
+                w, h = body["width"], body["height"]
+                iw, ih = body["imageWidth"], body["imageHeight"]
+                if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > iw or y + h > ih:
+                    self._json(
+                        400,
+                        {"message": "Validation failed: box outside image bounds"},
+                    )
                     return
                 # Check if asset exists
                 known = any(
@@ -254,10 +278,10 @@ class StubImmich:
                     "id": face_id,
                     "assetId": asset_id,
                     "personId": person_id,
-                    "boundingBoxX1": body.get("boundingBoxX1"),
-                    "boundingBoxY1": body.get("boundingBoxY1"),
-                    "boundingBoxX2": body.get("boundingBoxX2"),
-                    "boundingBoxY2": body.get("boundingBoxY2"),
+                    "boundingBoxX1": x,
+                    "boundingBoxY1": y,
+                    "boundingBoxX2": x + w,
+                    "boundingBoxY2": y + h,
                 }
                 # Store the created face for potential future GET /faces queries
                 if asset_id not in stub.faces:
@@ -277,12 +301,12 @@ class StubImmich:
                                 "",
                             ),
                         },
-                        "boundingBoxX1": body.get("boundingBoxX1"),
-                        "boundingBoxY1": body.get("boundingBoxY1"),
-                        "boundingBoxX2": body.get("boundingBoxX2"),
-                        "boundingBoxY2": body.get("boundingBoxY2"),
-                        "imageWidth": 1440,
-                        "imageHeight": 1440,
+                        "boundingBoxX1": x,
+                        "boundingBoxY1": y,
+                        "boundingBoxX2": x + w,
+                        "boundingBoxY2": y + h,
+                        "imageWidth": iw,
+                        "imageHeight": ih,
                         "sourceType": "manual",
                     }
                 )

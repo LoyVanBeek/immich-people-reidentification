@@ -87,6 +87,17 @@ PHOTO_FILE_NAMES = {
 
 def _asset(asset_id: str, *, created_at: str, asset_type: str) -> dict[str, Any]:
     file_name = PHOTO_FILE_NAMES.get(asset_id, "reid-fixture-clip.mp4")
+    # The stub serves 1440x1440 JPEGs as the preview; the "original" is 2x
+    # that per exifInfo, so thumbnail->original coordinate scaling is exercised.
+    exif = (
+        {
+            "imageWidth": 2880,
+            "imageHeight": 2880,
+            "dateTimeOriginal": created_at,
+        }
+        if asset_type == "IMAGE"
+        else None
+    )
     return {
         "id": asset_id,
         "type": asset_type,
@@ -98,6 +109,7 @@ def _asset(asset_id: str, *, created_at: str, asset_type: str) -> dict[str, Any]
         "originalPath": f"/library/{asset_id}/{file_name}",
         "previewPath": f"/library/{asset_id}/preview.jpg",
         "thumbnailPath": f"/library/{asset_id}/thumb.jpg",
+        "exifInfo": exif,
         "isArchived": False,
         "isFavorite": False,
         "isTrashed": False,

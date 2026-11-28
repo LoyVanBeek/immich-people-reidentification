@@ -209,17 +209,20 @@ class TestFinalCheck:
 class TestWriteFaces:
     def _faces_for(self, ui_stub: StubImmich) -> None:
         # An unassigned Immich face fully inside appearance 0's person box.
+        # Immich face boxes are in ORIGINAL-image space: fixtures serve a
+        # 1440px preview but declare a 2880px original, and appearance 0's
+        # box (10,20,110,120) in preview space is (20,40,220,240) there.
         ui_stub.faces[A1] = [
             {
                 "id": "face-unassigned-1",
                 "assetId": A1,
                 "person": None,
-                "boundingBoxX1": 15.0,
-                "boundingBoxY1": 25.0,
-                "boundingBoxX2": 105.0,
-                "boundingBoxY2": 115.0,
-                "imageWidth": 1440,
-                "imageHeight": 1440,
+                "boundingBoxX1": 50.0,
+                "boundingBoxY1": 60.0,
+                "boundingBoxX2": 150.0,
+                "boundingBoxY2": 160.0,
+                "imageWidth": 2880,
+                "imageHeight": 2880,
                 "sourceType": "machine-learning",
             }
         ]
@@ -309,6 +312,37 @@ class TestWriteFaces:
             r["message"] for r in result["results"] if r["status"] == "skipped"
         )
         assert skip_msg in text
+
+    def test_written_face_posts_new_dto_in_original_space(
+        self, env: tuple[CoreServer, Store], ui_stub: StubImmich
+    ) -> None:
+        """POST /faces must send AssetFaceCreateDto: integer x/y/width/height
+        plus imageWidth/imageHeight, box in ORIGINAL space (2x the preview).
+        The old boundingBoxX1..Y2 float shape gets 400 'Validation failed'."""
+        server, _ = env
+        self._faces_for(ui_stub)
+        result = server.write_faces(
+            {"writes": [{"asset_id": A1, "appearance": 0, "name": "Alice"}]}
+        )
+        assert result["written"] == 1
+        posts = [r for r in ui_stub.faces_requests() if r.method == "POST"]
+        assert len(posts) == 1
+        body = posts[0].body
+        assert body["assetId"] == A1
+        assert body["personId"] == ALICE_ID
+        for k in ("x", "y", "width", "height", "imageWidth", "imageHeight"):
+            assert isinstance(body[k], int), f"{k} must be an int, got {body.get(k)!r}"
+        assert "boundingBoxX1" not in body
+        assert (body["imageWidth"], body["imageHeight"]) == (2880, 2880)
+        # The unassigned face (50,60,150,160) in original space is used as-is.
+        assert (body["x"], body["y"], body["width"], body["height"]) == (
+            50,
+            60,
+            100,
+            100,
+        )
+        assert 0 <= body["x"] and body["x"] + body["width"] <= body["imageWidth"]
+        assert 0 <= body["y"] and body["y"] + body["height"] <= body["imageHeight"]
 
     def test_no_head_falls_back_to_person_tag(
         self,

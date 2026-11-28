@@ -1144,7 +1144,10 @@ class CoreServer:
                 )
                 continue
             head_box = write_client.resolve_head_box(
-                asset_id, appearance.box, self.cfg.clustering.face_overlap
+                asset_id,
+                appearance.box,
+                self.cfg.clustering.face_overlap,
+                self.cfg.detection.pixel_source,
             )
             results.append(
                 self._write_appearance(
@@ -1445,7 +1448,11 @@ class CoreServer:
         # Check existing faces for conflicts and already-labeled
         person_box = appearance.box
         has_conflict, already_labeled = write_client.check_existing_faces(
-            asset_id, person_box, person_id, self.cfg.clustering.face_overlap
+            asset_id,
+            person_box,
+            person_id,
+            self.cfg.clustering.face_overlap,
+            self.cfg.detection.pixel_source,
         )
 
         if already_labeled:
@@ -1513,16 +1520,9 @@ class CoreServer:
                 "message": f"no head found — tagged asset as {tag.name}",
             }
 
-        # Real write
+        # Real write — head_box is in original-image space (see resolve_head_box)
         try:
-            write_client.create_face(
-                asset_id,
-                person_id,
-                head_box[0],
-                head_box[1],
-                head_box[2],
-                head_box[3],
-            )
+            write_client.create_face(asset_id, person_id, head_box)
         except ImmichError as exc:
             return {
                 "asset_id": asset_id,
