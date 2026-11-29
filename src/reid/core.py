@@ -1143,12 +1143,23 @@ class CoreServer:
                     }
                 )
                 continue
-            head_box = write_client.resolve_head_box(
-                asset_id,
-                appearance.box,
-                self.cfg.clustering.face_overlap,
-                self.cfg.detection.pixel_source,
-            )
+            try:
+                head_box = write_client.resolve_head_box(
+                    asset_id,
+                    appearance.box,
+                    self.cfg.clustering.face_overlap,
+                    self.cfg.detection.pixel_source,
+                )
+            except ImmichError as exc:
+                # Head-box resolution failing (e.g. no image dims) must not
+                # 500 the whole write — degrade to the tag fallback.
+                _log.warning(
+                    "write-faces: head box resolution failed for %s#%s: %s",
+                    asset_id,
+                    appearance_no,
+                    exc,
+                )
+                head_box = None
             results.append(
                 self._write_appearance(
                     write_client,

@@ -344,6 +344,45 @@ class TestWriteFaces:
         assert 0 <= body["x"] and body["x"] + body["width"] <= body["imageWidth"]
         assert 0 <= body["y"] and body["y"] + body["height"] <= body["imageHeight"]
 
+    def test_dims_fall_back_to_original_file_when_exif_missing(
+        self, env: tuple[CoreServer, Store], ui_stub: StubImmich
+    ) -> None:
+        """Assets whose exifInfo lacks imageWidth/Height (some formats omit
+        them) must not error: dims fall back to decoding the original file."""
+        server, _ = env
+        for a in ui_stub.assets:
+            if a["id"] == A1:
+                a["exifInfo"] = None
+        # Fixture originals are served as the 1440px JPEG.
+        assert server.immich.fetch_asset_dims(A1) == (1440, 1440)
+
+    def test_write_without_exif_dims_degrades_to_tag_not_500(
+        self,
+        env: tuple[CoreServer, Store],
+        ui_stub: StubImmich,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """If head-box resolution fails (e.g. no dims anywhere), the write must
+        not 500 — it degrades to the person:<name> tag fallback."""
+        from reid.immich import ImmichClient, ImmichError
+
+        server, _ = env
+        for a in ui_stub.assets:
+            if a["id"] == A1:
+                a["exifInfo"] = None
+        ui_stub.faces[A1] = []
+
+        def boom(*a: object, **k: object) -> None:
+            raise ImmichError(200, "asset has no image dimensions")
+
+        monkeypatch.setattr(ImmichClient, "resolve_head_box", boom)
+        result = server.write_faces(
+            {"writes": [{"asset_id": A1, "appearance": 0, "name": "Jones"}]}
+        )
+        assert "error" not in result  # no top-level 500
+        assert result["written"] == 1
+        assert result["results"][0]["via"] == "tag"
+
     def test_no_head_falls_back_to_person_tag(
         self,
         env: tuple[CoreServer, Store],

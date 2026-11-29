@@ -197,7 +197,9 @@ class ImmichClient:
 
         Immich face boxes — both what GET /faces returns and what POST /faces
         expects — are in ORIGINAL-image pixel space, which can be much larger
-        than the preview thumbnail our detections ran on.
+        than the preview thumbnail our detections ran on. When exifInfo has
+        no dimensions (some formats omit them), fall back to decoding the
+        original file itself; the result is cached per client.
         """
         if asset_id in self._orig_dims_cache:
             return self._orig_dims_cache[asset_id]
@@ -210,9 +212,15 @@ class ImmichClient:
             raise ImmichError(response.status_code, _error_message(response))
         exif = response.json().get("exifInfo") or {}
         width, height = exif.get("imageWidth"), exif.get("imageHeight")
-        if not isinstance(width, (int, float)) or not isinstance(height, (int, float)):
-            raise ImmichError(response.status_code, "asset has no image dimensions")
-        dims = (max(1, int(width)), max(1, int(height)))
+        if isinstance(width, (int, float)) and isinstance(height, (int, float)):
+            dims = (max(1, int(width)), max(1, int(height)))
+        else:
+            # No EXIF dims: measure the original file directly (write path
+            # only, so the extra download is fine).
+            _log.debug("asset %s: no exifInfo dims, decoding original", asset_id)
+            image = self._decode_pixels(self.fetch_pixels(asset_id, source="original"))
+            img_h, img_w = image.shape[:2]
+            dims = (max(1, int(img_w)), max(1, int(img_h)))
         self._orig_dims_cache[asset_id] = dims
         return dims
 
