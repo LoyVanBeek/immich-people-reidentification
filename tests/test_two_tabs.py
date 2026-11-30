@@ -383,6 +383,43 @@ class TestWriteFaces:
         assert result["written"] == 1
         assert result["results"][0]["via"] == "tag"
 
+    def test_empty_face_response_still_counts_as_written(
+        self, env: tuple[CoreServer, Store], ui_stub: StubImmich
+    ) -> None:
+        """A 2xx with an empty body (no JSON) must not crash the write: the
+        face counts as written and the ledger is journaled."""
+        server, store = env
+        self._faces_for(ui_stub)
+        ui_stub.empty_face_response = True
+        result = server.write_faces(
+            {"writes": [{"asset_id": A1, "appearance": 0, "name": "Alice"}]}
+        )
+        assert "error" not in result
+        assert result["written"] == 1
+        assert result["results"][0]["status"] == "written"
+        assert store.has_write_ledger_entry(A1, ALICE_ID)
+
+    def test_nonjson_2xx_is_per_item_error_not_500(
+        self, env: tuple[CoreServer, Store], ui_stub: StubImmich
+    ) -> None:
+        """A 2xx with a non-JSON body becomes a per-item error result with the
+        reason — never a top-level error/500 that kills the whole write."""
+        server, _ = env
+        self._faces_for(ui_stub)
+        ui_stub.nonjson_face_response = True
+        result = server.write_faces(
+            {
+                "writes": [
+                    {"asset_id": A1, "appearance": 0, "name": "Alice"},
+                    {"asset_id": A1, "appearance": 1, "name": "Alice"},
+                ]
+            }
+        )
+        assert "error" not in result  # no top-level failure
+        assert result["written"] == 0
+        assert all(r["status"] == "error" for r in result["results"])
+        assert all("non-JSON" in r["message"] for r in result["results"])
+
     def test_no_head_falls_back_to_person_tag(
         self,
         env: tuple[CoreServer, Store],

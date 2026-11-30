@@ -189,7 +189,7 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        name = response.json().get("originalFileName")
+        name = _parse_json(response).get("originalFileName")
         return name if isinstance(name, str) and name else None
 
     def fetch_asset_dims(self, asset_id: str) -> tuple[int, int]:
@@ -210,7 +210,7 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        exif = response.json().get("exifInfo") or {}
+        exif = _parse_json(response).get("exifInfo") or {}
         width, height = exif.get("imageWidth"), exif.get("imageHeight")
         if isinstance(width, (int, float)) and isinstance(height, (int, float)):
             dims = (max(1, int(width)), max(1, int(height)))
@@ -267,7 +267,7 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body: Any = response.json()
+        body: Any = _parse_json(response)
         faces: list[Face] = []
         for item in body:
             person = item.get("person")
@@ -309,7 +309,7 @@ class ImmichClient:
             )
             if response.status_code >= 400:
                 raise ImmichError(response.status_code, _error_message(response))
-            body: dict[str, Any] = response.json()
+            body: dict[str, Any] = _parse_json(response)
             for item in body.get("people", []):
                 person_id = item.get("id")
                 person_name = item.get("name")
@@ -344,7 +344,12 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body: dict[str, Any] = response.json()
+        if not response.text.strip():
+            # 2xx with an empty body: person created, no payload — the write
+            # ledger only needs a stable id, so synthesize one.
+            _log.warning("POST /people returned an empty body for %s", name)
+            return CreatedPerson(id=f"local-person-{name.strip()}", name=name.strip())
+        body: dict[str, Any] = _parse_json(response)
         person_id = body.get("id")
         person_name = body.get("name")
         if (
@@ -393,7 +398,16 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body: dict[str, Any] = response.json()
+        if not response.text.strip():
+            # 2xx with an empty body: the face was created, no payload. The
+            # ledger only needs asset+person, so synthesize a local id.
+            _log.warning("asset %s: POST /faces returned an empty body", asset_id)
+            return CreatedFace(
+                id=f"local-{asset_id}-{person_id}",
+                asset_id=asset_id,
+                person_id=person_id,
+            )
+        body: dict[str, Any] = _parse_json(response)
         face_id = body.get("id")
         if not isinstance(face_id, str) or not face_id:
             raise ImmichError(response.status_code, "invalid face creation response")
@@ -409,7 +423,9 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body = response.json()
+        if not response.text.strip():
+            raise ImmichError(response.status_code, "tag upsert returned an empty body")
+        body = _parse_json(response)
         tags = body if isinstance(body, list) else body.get("tags", [])
         for t in tags:
             if isinstance(t, dict) and t.get("name") == name.strip():
@@ -430,7 +446,10 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body: dict[str, Any] = response.json()
+        if not response.text.strip():
+            _log.warning("PUT /tags/assets returned an empty body")
+            return len(asset_ids)
+        body: dict[str, Any] = _parse_json(response)
         count = body.get("count")
         return int(count) if isinstance(count, (int, float)) else len(asset_ids)
 
@@ -615,7 +634,7 @@ class ImmichClient:
         )
         if response.status_code >= 400:
             raise ImmichError(response.status_code, _error_message(response))
-        body: dict[str, Any] = response.json()
+        body: dict[str, Any] = _parse_json(response)
         return body
 
 
@@ -627,6 +646,22 @@ def _capture_time(item: dict[str, Any]) -> datetime:
         if isinstance(date_time_original, str) and date_time_original:
             return datetime.fromisoformat(date_time_original)
     return datetime.fromisoformat(item["createdAt"])
+
+
+def _parse_json(response: httpx.Response) -> Any:
+    """Parse a JSON response body, raising ImmichError on non-JSON bodies.
+
+    Immich (or a proxy in front of it) can answer 2xx with an empty or
+    non-JSON body; response.json() would raise JSONDecodeError, which is not
+    an ImmichError and used to crash the whole write request with a 500.
+    """
+    try:
+        return response.json()
+    except ValueError as exc:
+        snippet = response.text[:200].strip() or "<empty body>"
+        raise ImmichError(
+            response.status_code, f"non-JSON response ({exc}): {snippet}"
+        ) from exc
 
 
 def _error_message(response: httpx.Response) -> str:

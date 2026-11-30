@@ -47,6 +47,9 @@ class StubImmich:
         # tags (PUT /api/tags upsert) and asset->tag assignments (PUT /api/tags/assets)
         self.tags: list[dict[str, Any]] = []
         self.tagged_assets: dict[str, list[str]] = {}
+        # Failure injection for POST /faces: empty 2xx body, or non-JSON 2xx body.
+        self.empty_face_response = False
+        self.nonjson_face_response = False
         self.requests: list[RecordedRequest] = []
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
@@ -231,6 +234,18 @@ class StubImmich:
                 )
 
             def _create_face(self, body: dict[str, Any]) -> None:
+                # Failure injection: 2xx with an empty or non-JSON body.
+                if stub.empty_face_response or stub.nonjson_face_response:
+                    self.send_response(200)
+                    if stub.nonjson_face_response:
+                        payload = b"OK"
+                        self.send_header("content-type", "text/plain")
+                    else:
+                        payload = b""
+                    self.send_header("content-length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
                 # Immich's AssetFaceCreateDto: integer x/y/width/height plus
                 # imageWidth/imageHeight; the box must lie within the image.
                 asset_id = body.get("assetId")

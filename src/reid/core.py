@@ -1425,6 +1425,15 @@ class CoreServer:
                 "status": WriteResultStatus.ERROR.value,
                 "message": str(exc),
             }
+        except ValueError as exc:
+            # JSONDecodeError and friends from a malformed Immich response —
+            # same treatment: per-item error, never a top-level 500.
+            return {
+                "asset_id": asset_id,
+                "appearance": appearance.appearance,
+                "status": WriteResultStatus.ERROR.value,
+                "message": f"malformed Immich response: {exc}",
+            }
 
     def _write_appearance_checked(
         self,
