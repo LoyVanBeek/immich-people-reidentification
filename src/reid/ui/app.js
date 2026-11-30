@@ -30,6 +30,7 @@ let state = {
   coreDown: false,
   finalLoading: false, // /api/final-check in flight — spinner, never "empty"
   anchorsOpen: false, // Final check: "Already in Immich" details collapsed by default
+  proposalsAnchorsOpen: false, // Proposals: collapsible "Anchors" row, same idea
 };
 let evidenceToken = 0; // discards stale fetches when the selection moves on
 
@@ -490,16 +491,29 @@ function renderEvidence() {
     grid.innerHTML = `<div class="evloading">loading photos…</div>`;
     return;
   }
-  grid.innerHTML = state.evidence
-    .filter(e => state.showLabeled || e.status !== "already_labeled")
-    .map(cardHTML)
-    .join("");
-  if (!grid.innerHTML && state.evidence.length) {
-    grid.innerHTML = `<div class="evloading">all photos in this group are already labeled — tick “show already labeled” to view them</div>`;
-  }
+  // Anchors (already labeled in Immich) get their own collapsible row, like
+  // Final check: they never need action, but the count tells you the group
+  // is anchored and expanding shows the Immich labels.
+  const actionable = state.evidence.filter(e => e.status !== "already_labeled");
+  const anchors = state.evidence.filter(e => e.status === "already_labeled");
+  const anchorName = state.assignment?.anchor ?? activeRow()?.anchor ?? null;
+  grid.innerHTML = `${actionable.map(cardHTML).join("")}
+    ${anchors.length ? `
+    <details class="anchors" ${state.proposalsAnchorsOpen ? "open" : ""}>
+      <summary>Anchors — already labeled in Immich (${anchors.length})${anchorName ? ` · “${esc(anchorName)}”` : ""}</summary>
+      <div class="evgrid">${anchors.map(cardHTML).join("")}</div>
+    </details>` : ""}
+    ${!actionable.length && anchors.length ? `<div class="empty muted">every photo in this group is already labeled — nothing to decide here</div>` : ""}`;
   // Crop fade-in, same as before.
   wireCropFadeIn(grid);
   wireCardEvents();
+  // Remember the anchors open/closed state across re-renders (details
+  // handles its own toggling; no re-render needed here).
+  const details = grid.querySelector("details.anchors");
+  if (details) {
+    state.proposalsAnchorsOpen = details.open;
+    details.addEventListener("toggle", () => { state.proposalsAnchorsOpen = details.open; });
+  }
 }
 
 function paneHTML() {

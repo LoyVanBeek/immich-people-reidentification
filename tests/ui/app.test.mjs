@@ -570,25 +570,41 @@ async function testFinalTabRestoredAfterRefresh() {
   assert.equal(window.localStorage.getItem("reid-view"), "proposals");
 }
 
-async function testProposalsHidesAlreadyLabeledCardsByDefault() {
-  // Already-labeled photos need no action: hidden in the Proposals grid by
-  // default, shown when "show already labeled" is on.
+async function testProposalsAnchorsCollapsibleRow() {
+  // Already-labeled cards (the anchors) get their own collapsible row on the
+  // Proposals tab: collapsed by default with the count visible, expanding
+  // shows the cards, and the open state survives re-renders.
   const evidence = [
     card("asset-a", 0),
     card("asset-b", 0, { status: "already_labeled", immich_label: "Carol" }),
   ];
   const { window, document } = makeDom({ evidence });
   await flush();
-  let cards = [...document.querySelectorAll(".evcard")];
-  assert.equal(cards.length, 1, "already-labeled card should be hidden by default");
-  assert.ok(!document.querySelector('[data-asset="asset-b"]'), "asset-b should not render");
-  const toggle = document.getElementById("showLabeledToggle");
-  assert.ok(toggle, "toggle missing");
-  toggle.checked = true; change(window, toggle);
+  // Main grid shows only actionable cards; anchors sit in the collapsed row.
+  const actionCards = [...document.querySelectorAll("#evgrid > .evcard")];
+  assert.equal(actionCards.length, 1, "main grid should show only actionable cards");
+  assert.ok(document.querySelector('#evgrid > [data-asset="asset-a"]'), "asset-a actionable");
+  assert.ok(!document.querySelector('#evgrid > [data-asset="asset-b"]'), "anchor card not in main grid");
+  const details = document.querySelector("#evgrid details.anchors");
+  assert.ok(details, "anchors section missing");
+  assert.ok(!details.open, "anchors section should be collapsed by default");
+  assert.match(details.textContent, /Anchors — already labeled in Immich \(1\)/, "count missing from summary");
+  // Expanding reveals the anchor card.
+  details.open = true;
+  details.dispatchEvent(new window.Event("toggle"));
   await flush();
-  cards = [...document.querySelectorAll(".evcard")];
-  assert.equal(cards.length, 2, "both cards should render with toggle on");
-  assert.ok(document.querySelector('[data-asset="asset-b"]'), "asset-b should render with toggle on");
+  assert.ok(details.querySelector('[data-asset="asset-b"]'), "anchor card should render when expanded");
+  // Re-render (e.g. another action) keeps the section expanded.
+  window.eval("render()");
+  await flush();
+  const detailsAfter = document.querySelector("#evgrid details.anchors");
+  assert.ok(detailsAfter.open, "anchors open state should survive re-renders");
+  // Collapsing again is also remembered.
+  detailsAfter.open = false;
+  detailsAfter.dispatchEvent(new window.Event("toggle"));
+  window.eval("render()");
+  await flush();
+  assert.ok(!document.querySelector("#evgrid details.anchors").open, "collapsed state should survive re-renders");
 }
 
 async function testWriteToastShowsSkipReasons() {
@@ -722,7 +738,7 @@ const tests = [
   testFinalCheckImagesGetLoadedClass,
   testFinalCheckCardHasOutlineCropAndFullPhotoToggle,
   testFinalTabRestoredAfterRefresh,
-  testProposalsHidesAlreadyLabeledCardsByDefault,
+  testProposalsAnchorsCollapsibleRow,
   testWriteToastShowsSkipReasons,
   testWriteToastDistinguishesTaggedFallback,
   testFinalCheckTickKeepsScrollAndAnchorsState,
