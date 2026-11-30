@@ -153,6 +153,18 @@ class UIState:
     core_commit: str  # git commit of the running core, for the UI's version chip
 
 
+def _json_default(o: Any) -> Any:
+    """json.dumps fallback: numpy scalars become plain Python values.
+
+    Detection boxes carry numpy float32 scalars; without this, any payload
+    containing one crashes _send_json with TypeError after the 200 headers
+    are already sent (the UI then sees an empty 200 body).
+    """
+    if isinstance(o, np.generic):
+        return o.item()
+    raise TypeError(f"Object of type {o.__class__.__name__} is not JSON serializable")
+
+
 class CoreAPIHandler(BaseHTTPRequestHandler):
     """HTTP handler for the core API (all store-owning endpoints)."""
 
@@ -370,7 +382,7 @@ class CoreAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(json.dumps(data, default=_json_default).encode())
 
     def _send_bytes(self, data: bytes, content_type: str, status: int = 200) -> None:
         self.send_response(status)
@@ -1566,7 +1578,10 @@ class CoreServer:
             "asset_id": asset_id,
             "appearance": appearance.appearance,
             "status": WriteResultStatus.WRITTEN.value,
-            "head_box": head_box,
+            # Plain floats: SCRFD boxes carry numpy float32 scalars, which
+            # json.dumps cannot serialize (the write happened, but the
+            # response then crashed after the 200 headers were sent).
+            "head_box": [float(v) for v in head_box],
         }
 
     def _pin_divergent_props(

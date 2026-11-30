@@ -420,6 +420,42 @@ class TestWriteFaces:
         assert all(r["status"] == "error" for r in result["results"])
         assert all("non-JSON" in r["message"] for r in result["results"])
 
+    def test_written_result_serializes_with_float32_head_box(
+        self,
+        env: tuple[CoreServer, Store],
+        ui_stub: StubImmich,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """SCRFD boxes carry numpy float32 scalars; the written result must
+        serialize (plain floats) — a numpy leak used to crash _send_json with
+        TypeError AFTER the 200 headers were sent."""
+        import json as jsonlib
+
+        import numpy as np
+
+        from reid.immich import ImmichClient
+
+        server, _ = env
+        monkeypatch.setattr(
+            ImmichClient,
+            "resolve_head_box",
+            lambda *a, **k: (
+                np.float32(12.5),
+                np.float32(20.0),
+                np.float32(100.5),
+                np.float32(120.75),
+            ),
+        )
+        result = server.write_faces(
+            {"writes": [{"asset_id": A1, "appearance": 0, "name": "Alice"}]}
+        )
+        assert result["written"] == 1
+        box = result["results"][0]["head_box"]
+        assert all(isinstance(v, float) for v in box)
+        # This is exactly what crashed before: the 500 happened while
+        # serializing the response, after the 200 headers were already sent.
+        assert jsonlib.dumps(result)
+
     def test_no_head_falls_back_to_person_tag(
         self,
         env: tuple[CoreServer, Store],

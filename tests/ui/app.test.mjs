@@ -637,6 +637,45 @@ async function testWriteToastDistinguishesTaggedFallback() {
   assert.match(toastText, /tagged 1 \(no face found\)/, "tagged fallback missing from toast: " + toastText);
 }
 
+async function testFinalCheckTickKeepsScrollAndAnchorsState() {
+  // Ticking a checkbox must not rebuild the page (focus/scroll loss, anchors
+  // block re-expanding): the DOM nodes stay put, only the write bar updates.
+  const FINAL_WITH_ANCHORS = {
+    persons: [
+      {
+        name: "Alice",
+        count: 2,
+        items: [
+          card("asset-a", 0, { source: "proposal", written: false, name: "Alice" }),
+          card("asset-b", 0, { source: "pin", written: true, name: "Alice", pin: "Alice" }),
+        ],
+      },
+    ],
+  };
+  const { window, document } = makeDom({ finalOverride: FINAL_WITH_ANCHORS });
+  await flush();
+  click(window, document.querySelector('.tab[data-view="final"]'));
+  await flush();
+  // Anchors visible only with "show already labeled" on.
+  const toggle = document.getElementById("showLabeledToggle");
+  toggle.checked = true; change(window, toggle);
+  await flush();
+  const details = document.querySelector("details.anchors");
+  assert.ok(details, "anchors section missing with toggle on");
+  assert.ok(!details.open, "anchors block should be collapsed by default");
+  const cb = document.querySelector('[data-fsel="asset-a:0"]');
+  const checkboxNode = cb; // capture identity before the change
+  cb.checked = true; change(window, cb);
+  await flush();
+  // Same DOM node — the grid was not rebuilt.
+  assert.equal(document.querySelector('[data-fsel="asset-a:0"]'), checkboxNode, "grid must not be rebuilt on tick");
+  // Write bar updated without a rebuild.
+  assert.match(document.getElementById("writePerson").textContent, /Write 1 selected/);
+  // The anchors details node keeps its collapsed state after the tick.
+  assert.equal(document.querySelector("details.anchors"), details, "anchors section node preserved");
+  assert.ok(!document.querySelector("details.anchors").open, "anchors block must stay collapsed after ticking");
+}
+
 const tests = [
   testBootRendersTabsAndNewCard,
   testBulkBarCountsSelectionAndPosts,
@@ -662,6 +701,7 @@ const tests = [
   testProposalsHidesAlreadyLabeledCardsByDefault,
   testWriteToastShowsSkipReasons,
   testWriteToastDistinguishesTaggedFallback,
+  testFinalCheckTickKeepsScrollAndAnchorsState,
 ];
 let failed = 0;
 for (const t of tests) {

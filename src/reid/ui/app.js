@@ -28,6 +28,7 @@ let state = {
   jobWindows: 0,
   jobLast: null,
   coreDown: false,
+  anchorsOpen: false, // Final check: "Already in Immich" details collapsed by default
 };
 let evidenceToken = 0; // discards stale fetches when the selection moves on
 
@@ -751,10 +752,28 @@ function finalMainHTML(person) {
   if (!person) return `<div class="empty muted">select a person</div>`;
   const actionable = person.items.filter(i => !i.written);
   const anchors = person.items.filter(i => i.written);
+  return `
+    ${writebarHTML(person, actionable)}
+    <div class="main" style="grid-row:auto;height:auto;overflow:visible;padding:12px">
+      <h2 style="margin:4px 0">${esc(person.name)}</h2>
+      <div class="hint" style="margin-bottom:10px">Photos to label for ${esc(person.name)} — suggestions, your pins, conflicts. Tick the ones to label; nothing is written until you press Write. Ticks are off by default.</div>
+      ${state.showLabeled && anchors.length ? `
+      <details class="anchors" ${state.anchorsOpen ? "open" : ""}>
+        <summary>Already in Immich (${anchors.length}) — no action needed</summary>
+        <div class="evgrid">${anchors.map(finalCardHTML).join("")}</div>
+      </details>` : ""}
+      ${actionable.length
+        ? `<div class="evgrid" id="actionableGrid">${actionable.map(finalCardHTML).join("")}</div>`
+        : `<div class="empty muted">${anchors.length ? "everything here is already labeled in Immich" : "no photos for this person yet"}</div>`}
+    </div>`;
+}
+
+// The write bar is re-rendered in isolation on every checkbox tick so the
+// grid (and the user's scroll/focus position) never gets rebuilt.
+function writebarHTML(person, actionable) {
   const selected = actionable.filter(i => state.finalSelected.has(akey(i)));
   const totalSelected = (state.final?.persons ?? []).reduce(
     (n, p) => n + p.items.filter(i => !i.written && state.finalSelected.has(akey(i))).length, 0);
-  const srcChip = { proposal: ["acc", "ReID suggestion"], pin: ["acc", "you set this"], conflict: ["bad", "labels disagree"], written: ["ok", "in Immich"] };
   return `
     <div class="writebar">
       <button id="writePerson" class="primary" ${selected.length && !state.jobActive ? "" : "disabled"}>
@@ -765,19 +784,16 @@ function finalMainHTML(person) {
       <span class="spacer"></span>
       <button id="writeAll" class="primary" ${totalSelected && !state.jobActive ? "" : "disabled"}>
         Write all ticked across all people (${totalSelected})</button>
-    </div>
-    <div class="main" style="grid-row:auto;height:auto;overflow:visible;padding:12px">
-      <h2 style="margin:4px 0">${esc(person.name)}</h2>
-      <div class="hint" style="margin-bottom:10px">Photos to label for ${esc(person.name)} — suggestions, your pins, conflicts. Tick the ones to label; nothing is written until you press Write. Ticks are off by default.</div>
-      ${state.showLabeled && anchors.length ? `
-      <details class="anchors" open>
-        <summary>Already in Immich (${anchors.length}) — no action needed</summary>
-        <div class="evgrid">${anchors.map(finalCardHTML).join("")}</div>
-      </details>` : ""}
-      ${actionable.length
-        ? `<div class="evgrid">${actionable.map(finalCardHTML).join("")}</div>`
-        : `<div class="empty muted">${anchors.length ? "everything here is already labeled in Immich" : "no photos for this person yet"}</div>`}
     </div>`;
+}
+
+// Replace the write bar and re-wire its buttons (checkbox ticks stay put).
+function refreshWritebar() {
+  const bar = document.querySelector(".writebar");
+  const person = (state.final?.persons ?? []).find(p => p.name === state.finalPerson) ?? (state.final?.persons ?? [])[0];
+  if (!bar || !person) return;
+  bar.outerHTML = writebarHTML(person, person.items.filter(i => !i.written));
+  wireWritebar();
 }
 
 function finalCardHTML(i) {
@@ -817,13 +833,25 @@ function wireFinalEvents() {
       render();
     })
   );
+  // Anchors section: remember open/closed across re-renders (details handles
+  // its own toggling; no render needed here).
+  const anchors = document.querySelector("details.anchors");
+  if (anchors) {
+    state.anchorsOpen = anchors.open;
+    anchors.addEventListener("toggle", () => { state.anchorsOpen = anchors.open; });
+  }
+  // Checkbox ticks must NOT rebuild the page: update the card class and the
+  // write bar only, so the user's scroll/focus position stays put.
   document.querySelectorAll("[data-fsel]").forEach(el =>
     el.addEventListener("change", () => {
       const k = el.dataset.fsel;
       if (el.checked) state.finalSelected.add(k);
       else state.finalSelected.delete(k);
-      render();
+      const card = el.closest(".evcard");
+      if (card) card.classList.toggle("selected", el.checked);
+      refreshWritebar();
     }));
+  wireWritebar();
   document.querySelectorAll("[data-fassign]").forEach(el =>
     el.addEventListener("click", async () => {
       const name = await nameModal("Write this photo as which person?", "This photo will be labeled as that person in Immich right away (it also stays set for the next scan).");
@@ -835,6 +863,9 @@ function wireFinalEvents() {
       toast(`“${assetLabel(key.split(":")[0])}” will be labeled as “${name}” in Immich right away — not just saved for the next scan`);
       loadFinal();
     }));
+}
+
+function wireWritebar() {
   document.getElementById("selAll")?.addEventListener("click", () => {
     const person = state.final.persons.find(p => p.name === state.finalPerson);
     person?.items.forEach(i => { if (!i.written) state.finalSelected.add(akey(i)); });

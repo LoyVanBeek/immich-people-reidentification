@@ -247,11 +247,11 @@ class ImmichClient:
         left, top, right, bottom = box
         left, right = left * sx, right * sx
         top, bottom = top * sy, bottom * sy
-        left = max(0.0, min(float(orig_w), left))
-        right = max(0.0, min(float(orig_w), right))
-        top = max(0.0, min(float(orig_h), top))
-        bottom = max(0.0, min(float(orig_h), bottom))
-        return (left, top, right, bottom)
+        left = max(0.0, min(float(orig_w), float(left)))
+        right = max(0.0, min(float(orig_w), float(right)))
+        top = max(0.0, min(float(orig_h), float(top)))
+        bottom = max(0.0, min(float(orig_h), float(bottom)))
+        return (float(left), float(top), float(right), float(bottom))
 
     def fetch_faces(self, asset_id: str) -> list[Face]:
         """Fetch every face detection on one asset, assigned or not.
