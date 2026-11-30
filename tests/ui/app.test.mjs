@@ -104,6 +104,9 @@ function makeDom(testOpts = {}) {
     } else if (path === "/api/jobs") {
       json = { active: false, last_run: null };
     } else if (path === "/api/final-check") {
+      if (testOpts.finalDelay) {
+        await new Promise(r => setTimeout(r, testOpts.finalDelay));
+      }
       json = testOpts.finalOverride ?? FINAL;
     } else {
       json = {};
@@ -676,6 +679,27 @@ async function testFinalCheckTickKeepsScrollAndAnchorsState() {
   assert.ok(!document.querySelector("details.anchors").open, "anchors block must stay collapsed after ticking");
 }
 
+async function testFinalTabShowsLoadingSpinner() {
+  // While /api/final-check is in flight, the tab must show a spinner —
+  // not the "nothing to check yet" empty state, which reads as "done, empty".
+  const { window, document } = makeDom({ finalDelay: 250 });
+  await flush();
+  click(window, document.querySelector('.tab[data-view="final"]'));
+  await flush();
+  const spinner = document.querySelector(".final-loading");
+  assert.ok(spinner, "loading spinner missing while final-check loads");
+  assert.match(spinner.textContent, /Loading proposals for Final check/);
+  assert.ok(!/nothing to check yet/.test(document.querySelector(".persons")?.textContent ?? ""),
+    "empty-state text must not be shown while loading");
+  assert.ok(!/select a person/.test(document.querySelector(".finalmain")?.textContent ?? ""),
+    "empty-state text must not be shown while loading");
+  // After the delayed fetch resolves, content arrives and the spinner is gone.
+  await flush(400);
+  assert.ok(!document.querySelector(".final-loading"), "spinner should be gone once loaded");
+  const persons = [...document.querySelectorAll(".personrow")].map(el => el.dataset.person);
+  assert.deepEqual(persons, ["Alice", "Bob"]);
+}
+
 const tests = [
   testBootRendersTabsAndNewCard,
   testBulkBarCountsSelectionAndPosts,
@@ -702,6 +726,7 @@ const tests = [
   testWriteToastShowsSkipReasons,
   testWriteToastDistinguishesTaggedFallback,
   testFinalCheckTickKeepsScrollAndAnchorsState,
+  testFinalTabShowsLoadingSpinner,
 ];
 let failed = 0;
 for (const t of tests) {

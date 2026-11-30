@@ -28,6 +28,7 @@ let state = {
   jobWindows: 0,
   jobLast: null,
   coreDown: false,
+  finalLoading: false, // /api/final-check in flight — spinner, never "empty"
   anchorsOpen: false, // Final check: "Already in Immich" details collapsed by default
 };
 let evidenceToken = 0; // discards stale fetches when the selection moves on
@@ -148,6 +149,7 @@ async function loadPeople() {
 }
 
 async function loadFinal() {
+  state.finalLoading = true;
   render();
   try {
     state.final = await fetchJson("/api/final-check");
@@ -161,6 +163,7 @@ async function loadFinal() {
   } catch (err) {
     state.final = { persons: [], error: err.message };
   }
+  state.finalLoading = false;
   render();
 }
 
@@ -727,7 +730,14 @@ function finalHTML() {
     <div class="finalmain">${finalMainHTML(person)}</div>`;
 }
 
+// While /api/final-check is in flight, show a spinner in both panes — never
+// the empty-state text, which reads as "nothing to do" while the proposals
+// are still loading.
+const FINAL_LOADING_HTML = `
+  <div class="evloading final-loading">Loading proposals for Final check…</div>`;
+
 function personsHTML(persons) {
+  if (state.finalLoading) return FINAL_LOADING_HTML;
   // Persons whose photos are all already in Immich need no action: hidden
   // unless "show already labeled" is on.
   const visible = persons.filter(p => state.showLabeled || p.items.some(i => !i.written));
@@ -748,6 +758,7 @@ function personsHTML(persons) {
 }
 
 function finalMainHTML(person) {
+  if (state.finalLoading) return FINAL_LOADING_HTML;
   if (state.final?.error) return `<div class="panerr">final check failed to load: ${esc(state.final.error)}</div>`;
   if (!person) return `<div class="empty muted">select a person</div>`;
   const actionable = person.items.filter(i => !i.written);
