@@ -18,6 +18,7 @@ let state = {
   configKnobs: null,
   immichUrl: "",
   showLabeled: false, // queue hides fully-labeled and decided groups unless asked
+  showIgnored: false, // grid hides ignored photos (either reason) unless asked
   selected: new Set(), // proposal-card selection keys "asset:appearance"
   expanded: null, // card key currently showing the full-photo overlay
   final: null, // /api/final-check payload
@@ -271,6 +272,9 @@ function configPopoverHTML() {
   return rows.map(([key, label, value, min, max, step]) =>
     `<label>${label} <input type="range" min="${min}" max="${max}" step="${step}" value="${value}" data-cfg="${key}"> <span class="mono" data-cfg-val="${key}">${value}</span></label>`
   ).join("")
+    // Local view preference (not a server knob): ignored photos are hidden
+    // from the grid unless asked for.
+    + `<label class="cfgpref"><input type="checkbox" id="showIgnoredToggle" ${state.showIgnored ? "checked" : ""}> Show ignored photos</label>`
     + `<button class="primary" id="cfgSave" style="width:100%;margin-top:8px">Save settings</button>`
     + `<div class="muted">Changes apply on the next run.</div>`;
 }
@@ -323,6 +327,11 @@ function wireTopEvents() {
     });
   });
   document.getElementById("cfgSave")?.addEventListener("click", saveConfig);
+  document.getElementById("showIgnoredToggle")?.addEventListener("change", e => {
+    state.showIgnored = e.target.checked;
+    try { localStorage.setItem("reid-show-ignored", state.showIgnored ? "1" : "0"); } catch { /* private mode */ }
+    render();
+  });
   document.getElementById("showLabeledToggle")?.addEventListener("change", e => {
     state.showLabeled = e.target.checked;
     try { localStorage.setItem("reid-show-labeled", state.showLabeled ? "1" : "0"); } catch { /* private mode */ }
@@ -493,8 +502,12 @@ function renderEvidence() {
   }
   // Anchors (already labeled in Immich) get their own collapsible row, like
   // Final check: they never need action, but the count tells you the group
-  // is anchored and expanding shows the Immich labels.
-  const actionable = state.evidence.filter(e => e.status !== "already_labeled");
+  // is anchored and expanding shows the Immich labels. Ignored photos
+  // (either reason) need no action either: hidden unless asked for in ⚙
+  // settings ("Show ignored photos").
+  const actionable = state.evidence.filter(
+    e => e.status !== "already_labeled" && (state.showIgnored || !e.ignored)
+  );
   const anchors = state.evidence.filter(e => e.status === "already_labeled");
   const anchorName = state.assignment?.anchor ?? activeRow()?.anchor ?? null;
   grid.innerHTML = `${actionable.map(cardHTML).join("")}
@@ -503,7 +516,11 @@ function renderEvidence() {
       <summary>Anchors — already labeled in Immich (${anchors.length})${anchorName ? ` · “${esc(anchorName)}”` : ""}</summary>
       <div class="evgrid">${anchors.map(cardHTML).join("")}</div>
     </details>` : ""}
-    ${!actionable.length && anchors.length ? `<div class="empty muted">every photo in this group is already labeled — nothing to decide here</div>` : ""}`;
+    ${!actionable.length && state.evidence.length ? `<div class="empty muted">${
+      anchors.length && !state.evidence.some(e => e.ignored)
+        ? "every photo in this group is already labeled — nothing to decide here"
+        : "nothing to decide here — everything is ignored or already labeled (tick “Show ignored photos” in ⚙ settings to view ignored ones)"
+    }</div>` : ""}`;
   // Crop fade-in, same as before.
   wireCropFadeIn(grid);
   wireCardEvents();
@@ -1242,6 +1259,7 @@ async function saveConfig() {
 async function boot() {
   try {
     state.showLabeled = localStorage.getItem("reid-show-labeled") === "1";
+    state.showIgnored = localStorage.getItem("reid-show-ignored") === "1";
     // Restore the tab the user was on, so a refresh doesn't drop them back
     // to Proposals with an unloaded Final check.
     const v = localStorage.getItem("reid-view");

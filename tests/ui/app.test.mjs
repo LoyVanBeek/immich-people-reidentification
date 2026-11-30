@@ -111,7 +111,10 @@ function makeDom(testOpts = {}) {
     } else {
       json = {};
     }
-    return { ok: true, json: async () => json };
+    // Fresh clone per call: app.js holds references to whatever json returns,
+    // and later tests mutate them (card.ignored = true etc.). Without the
+    // clone, mutations leak across tests through the shared fixtures.
+    return { ok: true, json: async () => structuredClone(json) };
   };
   DOMS.push(dom);
   dom.window.eval(APP_JS); // app.js boots itself
@@ -716,6 +719,30 @@ async function testFinalTabShowsLoadingSpinner() {
   assert.deepEqual(persons, ["Alice", "Bob"]);
 }
 
+async function testProposalsHideIgnoredCardsBehindSettingsToggle() {
+  // Ignored photos (either reason) need no action: hidden from the grid by
+  // default, revealed by the "Show ignored photos" checkbox in ⚙ settings,
+  // and the preference persists.
+  const evidence = [
+    card("asset-a", 0),
+    card("asset-b", 0, { ignored: true }),
+  ];
+  const { window, document } = makeDom({ evidence });
+  await flush();
+  assert.ok(!document.querySelector('[data-asset="asset-b"]'), "ignored card should be hidden by default");
+  assert.ok(document.querySelector('[data-asset="asset-a"]'), "actionable card still visible");
+  const toggle = document.getElementById("showIgnoredToggle");
+  assert.ok(toggle, "Show ignored photos checkbox missing from ⚙ settings");
+  toggle.checked = true; change(window, toggle);
+  await flush();
+  assert.ok(document.querySelector('[data-asset="asset-b"]'), "ignored card should render with the toggle on");
+  assert.equal(window.localStorage.getItem("reid-show-ignored"), "1", "preference should persist");
+  // Off again hides it.
+  toggle.checked = false; change(window, toggle);
+  await flush();
+  assert.ok(!document.querySelector('[data-asset="asset-b"]'), "ignored card hidden again when toggled off");
+}
+
 const tests = [
   testBootRendersTabsAndNewCard,
   testBulkBarCountsSelectionAndPosts,
@@ -739,6 +766,7 @@ const tests = [
   testFinalCheckCardHasOutlineCropAndFullPhotoToggle,
   testFinalTabRestoredAfterRefresh,
   testProposalsAnchorsCollapsibleRow,
+  testProposalsHideIgnoredCardsBehindSettingsToggle,
   testWriteToastShowsSkipReasons,
   testWriteToastDistinguishesTaggedFallback,
   testFinalCheckTickKeepsScrollAndAnchorsState,
